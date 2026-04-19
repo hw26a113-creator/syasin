@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Scenery Snap - High Quality Cityscape</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'sans-serif'; }
+        #canvas-container { width: 100vw; height: 100vh; }
+        .ui-overlay { position: absolute; pointer-events: none; width: 100%; height: 100%; top: 0; left: 0; }
+        .interactive { pointer-events: auto; }
+        
+        #title-screen {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: linear-gradient(to bottom, rgba(0,0,0,0.5), rgba(0,0,0,0.9));
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            z-index: 500;
+            transition: opacity 1s ease-out;
+        }
+
+        .viewfinder {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            width: 320px;
+            height: 240px;
+            border: 2px solid rgba(255,255,255,0.3);
+            box-shadow: 0 0 0 9999px rgba(0,0,0,0.5);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .viewfinder::before { content: ''; position: absolute; width: 20px; height: 20px; border: 1px solid rgba(255,255,255,0.5); }
+        
+        #flash {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: white;
+            opacity: 0;
+            pointer-events: none;
+            z-index: 100;
+        }
+        @keyframes flash-anim {
+            0% { opacity: 1; }
+            100% { opacity: 0; }
+        }
+        .flash-active { animation: flash-anim 0.25s ease-out; }
+
+        .world-transition-msg {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            font-size: 2.5rem;
+            font-weight: 900;
+            text-shadow: 0 0 20px rgba(0,0,0,1);
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 1s;
+            z-index: 200;
+        }
+    </style>
+</head>
+<body class="bg-gray-900">
+
+    <div id="canvas-container"></div>
+    <div id="flash"></div>
+    <div id="world-msg" class="world-transition-msg uppercase">Destination Loading...</div>
+
+    <!-- TITLE SCREEN -->
+    <div id="title-screen">
+        <div class="text-center mb-12">
+            <h1 class="text-white text-6xl md:text-8xl font-black italic tracking-tighter drop-shadow-2xl">
+                SCENERY <span class="text-yellow-400">SNAP</span>
+            </h1>
+            <p class="text-white/80 mt-4 tracking-widest uppercase">The European Heritage</p>
+        </div>
+        <button id="start-button" class="group relative px-12 py-5 overflow-hidden rounded-full bg-white text-black font-black uppercase tracking-[0.2em] hover:scale-105 transition-transform active:scale-95">
+            <span class="relative z-10">Start Walking</span>
+            <div class="absolute inset-0 bg-yellow-400 translate-y-full group-hover:translate-y-0 transition-transform duration-300"></div>
+        </button>
+        <p class="text-white/40 mt-8 text-[10px] uppercase tracking-widest">[WASD] Move / [Drag] Look / [Space] Shoot</p>
+    </div>
+
+    <!-- GAME UI -->
+    <div id="game-ui" class="ui-overlay flex flex-col justify-between p-6 opacity-0 transition-opacity duration-1000">
+        <div class="flex justify-between items-start">
+            <div class="bg-black/80 text-white p-4 rounded-xl backdrop-blur-md border border-white/20 shadow-2xl">
+                <h1 id="world-title" class="text-xl font-bold mb-1 italic">Classic District</h1>
+                <div id="mission-text" class="text-sm text-yellow-300 font-bold mb-1">Target: Searching...</div>
+                <div id="score-display" class="text-xs font-mono mt-2 text-white/60 tracking-wider">Total Score: 0</div>
+            </div>
+
+            <div class="interactive bg-black/80 p-2 rounded-xl border-2 border-yellow-500 shadow-2xl">
+                <p class="text-white text-[10px] mb-1 text-center font-bold tracking-tighter uppercase opacity-70">Reference</p>
+                <canvas id="target-preview" width="160" height="100" class="rounded border border-white/10 bg-gray-950"></canvas>
+            </div>
+        </div>
+
+        <div class="viewfinder">
+            <div class="absolute top-4 left-4 text-[9px] text-white font-bold tracking-widest opacity-60">RAW 4:3 12MP</div>
+            <div class="absolute bottom-4 left-4 text-[9px] text-white font-bold tracking-widest opacity-60">ISO 100  1/125  F5.6</div>
+            <div class="absolute bottom-4 right-4 text-[9px] text-green-400 font-bold">● REC</div>
+        </div>
+
+        <div class="flex justify-between items-end pb-4 px-4">
+            <div class="bg-black/70 text-white p-4 rounded-xl text-[11px] border border-white/10 backdrop-blur-sm hidden md:block">
+                <span class="text-yellow-400 font-bold">CONTROLS:</span><br>
+                [W][A][S][D] Move (Walk on Ground)<br>
+                [Mouse Drag] Look Around<br>
+                [Spacebar] Capture Moment
+            </div>
+            
+            <button id="snap-button" class="interactive group w-24 h-24 bg-gray-300 rounded-full border-4 border-gray-500 shadow-2xl active:scale-95 transition-all flex items-center justify-center">
+                <div class="w-16 h-16 bg-red-600 rounded-full border-4 border-red-700 shadow-inner group-hover:bg-red-500"></div>
+            </button>
+
+            <div id="photo-album" class="flex flex-col-reverse gap-2 overflow-hidden max-h-[200px] w-20"></div>
+        </div>
+    </div>
+
+    <!-- RESULT MODAL -->
+    <div id="result-modal" class="ui-overlay flex items-center justify-center bg-black/90 hidden opacity-0 transition-opacity duration-500">
+        <div class="interactive bg-white p-10 rounded-[2.5rem] max-w-sm w-full text-center shadow-2xl scale-90 transition-transform">
+            <h2 class="text-3xl font-black mb-1 italic text-gray-900 tracking-tighter uppercase">Rating</h2>
+            <div id="result-match" class="text-7xl font-black text-indigo-600 mb-4 tracking-tighter">0%</div>
+            <p id="result-comment" class="text-gray-500 mb-8 font-medium italic">"An interesting perspective."</p>
+            <button id="confirm-button" class="w-full bg-indigo-600 text-white py-5 rounded-2xl font-black hover:bg-indigo-700 transition-all uppercase tracking-[0.2em] shadow-lg">Confirm</button>
+        </div>
+    </div>
+
+    <script>
+        let scene, camera, renderer, sunLight;
+        let moveForward = false, moveBackward = false, moveLeft = false, moveRight = false;
+        let yaw = 0, pitch = 0;
+        let totalScore = 0;
+        let isModalOpen = false;
+        let isGameStarted = false;
+        let currentWorldIndex = 0;
+        const PLAYER_HEIGHT = 1.7;
+        const SCORE_PER_WORLD = 300;
+
+        let landmarks = [];
+        let currentTarget = null;
+        let worldBuildings = new THREE.Group();
+
+        const worlds = [
+            { name: "Brussels Square", bg: 0x87ceeb, floor: 0x555555, fog: 0xddeeff, colors: [0xc1a173, 0xa37e58, 0x8c6239, 0xb89060] },
+            { name: "Prague Night", bg: 0x050510, floor: 0x111111, fog: 0x050510, colors: [0x3d2b1f, 0x4a3a2e, 0x2e231d] },
+            { name: "Amsterdam Morning", bg: 0xf0f8ff, floor: 0x667766, fog: 0xf0f8ff, colors: [0xdc143c, 0xcd853f, 0xdeb887] }
+        ];
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.add(worldBuildings);
+            
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.rotation.order = 'YXZ'; // 正しい回転順序 (左右、上下、ロールなし)
+            camera.position.set(0, PLAYER_HEIGHT, 40);
+            
+            renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            scene.add(new THREE.HemisphereLight(0xffffff, 0x666666, 0.6));
+            sunLight = new THREE.DirectionalLight(0xfff5ee, 1.0);
+            sunLight.position.set(100, 150, 50);
+            scene.add(sunLight);
+
+            setupWorld(0);
+            
+            setTimeout(() => setNewTarget(), 800);
+
+            window.addEventListener('resize', onWindowResize);
+            document.addEventListener('keydown', (e) => handleKey(e.code, true));
+            document.addEventListener('keyup', (e) => handleKey(e.code, false));
+
+            let isDragging = false;
+            renderer.domElement.addEventListener('mousedown', () => isDragging = true);
+            window.addEventListener('mouseup', () => isDragging = false);
+            window.addEventListener('mousemove', (e) => {
+                if (isDragging && !isModalOpen && isGameStarted) {
+                    yaw -= e.movementX * 0.003;
+                    pitch -= e.movementY * 0.003;
+                    // ピッチを制限 (真上や真下を向いた時に反転しないように)
+                    pitch = Math.max(-Math.PI/2.1, Math.min(Math.PI/2.1, pitch));
+                }
+            });
+
+            document.getElementById('snap-button').addEventListener('click', takePhoto);
+            document.getElementById('confirm-button').addEventListener('click', checkNextLevel);
+            document.getElementById('start-button').addEventListener('click', startGame);
+
+            animate();
+        }
+
+        function startGame() {
+            isGameStarted = true;
+            document.getElementById('title-screen').style.opacity = '0';
+            setTimeout(() => {
+                document.getElementById('title-screen').style.display = 'none';
+                document.getElementById('game-ui').classList.remove('opacity-0');
+            }, 1000);
+            camera.position.set(0, PLAYER_HEIGHT, 30);
+            yaw = 0; pitch = 0;
+        }
+
+        function createBuilding(width, height, depth, color) {
+            const group = new THREE.Group();
+            const body = new THREE.Mesh(
+                new THREE.BoxGeometry(width, height, depth),
+                new THREE.MeshStandardMaterial({ color: color, roughness: 0.8 })
+            );
+            body.position.y = height / 2;
+            group.add(body);
+
+            const roofH = 4;
+            const roofGeo = new THREE.BoxGeometry(width + 0.5, 0.5, depth + 0.5);
+            const roofL = new THREE.Mesh(roofGeo, new THREE.MeshStandardMaterial({color: 0x333333}));
+            const roofR = roofL.clone();
+            roofL.position.set(-width/4, height + roofH/2, 0);
+            roofL.rotation.z = Math.PI / 4;
+            roofR.position.set(width/4, height + roofH/2, 0);
+            roofR.rotation.z = -Math.PI / 4;
+            group.add(roofL, roofR);
+
+            const winMat = new THREE.MeshStandardMaterial({ color: 0xffeeaa, emissive: 0x221100 });
+            const winRows = Math.floor(height / 4);
+            const winCols = Math.floor(width / 3);
+            for(let r=0; r<winRows; r++) {
+                for(let c=0; c<winCols; c++) {
+                    const win = new THREE.Mesh(new THREE.PlaneGeometry(1, 1.5), winMat);
+                    win.position.set(-width/2 + 1.5 + c*3, 3 + r*4, depth/2 + 0.02);
+                    group.add(win);
+                    const winBack = win.clone();
+                    winBack.position.z = -depth/2 - 0.02;
+                    winBack.rotation.y = Math.PI;
+                    group.add(winBack);
+                }
+            }
+            const door = new THREE.Mesh(new THREE.PlaneGeometry(2, 3), new THREE.MeshStandardMaterial({color: 0x3d1f00}));
+            door.position.set(0, 1.5, depth/2 + 0.03);
+            group.add(door);
+            return group;
+        }
+
+        function createStreetAssets() {
+            const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.15, 6), new THREE.MeshStandardMaterial({color: 0x222222}));
+            pole.position.y = 3;
+            const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.4), new THREE.MeshStandardMaterial({color: 0xffffaa, emissive: 0xffffaa}));
+            lamp.position.y = 6;
+            const light = new THREE.PointLight(0xffffaa, 0.5, 20);
+            light.position.y = 6;
+            const group = new THREE.Group();
+            group.add(pole, lamp, light);
+            return group;
+        }
+
+        function setupWorld(index) {
+            const w = worlds[index];
+            currentWorldIndex = index;
+            document.getElementById('world-title').innerText = w.name;
+            scene.background = new THREE.Color(w.bg);
+            scene.fog = new THREE.Fog(w.fog, 20, 150);
+
+            while(worldBuildings.children.length > 0) worldBuildings.remove(worldBuildings.children[0]);
+            landmarks = [];
+
+            const floorGeo = new THREE.PlaneGeometry(1000, 1000);
+            const floorMat = new THREE.MeshStandardMaterial({ color: w.floor, roughness: 0.9 });
+            const floor = new THREE.Mesh(floorGeo, floorMat);
+            floor.rotation.x = -Math.PI / 2;
+            worldBuildings.add(floor);
+
+            const monument = new THREE.Group();
+            const base = new THREE.Mesh(new THREE.BoxGeometry(6, 1, 6), new THREE.MeshStandardMaterial({color: 0x888888}));
+            const pillar = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 2, 10), new THREE.MeshStandardMaterial({color: 0x999999}));
+            pillar.position.y = 5.5;
+            const top = new THREE.Mesh(new THREE.SphereGeometry(2), new THREE.MeshStandardMaterial({color: 0xffd700, metalness: 0.8, roughness: 0.1}));
+            top.position.y = 11;
+            monument.add(base, pillar, top);
+            monument.position.set(0, 0, 0);
+            monument.userData.name = "Golden Monument";
+            worldBuildings.add(monument);
+            landmarks.push(monument);
+
+            const streetWidth = 25;
+            for(let side = -1; side <= 1; side += 2) {
+                for(let i = -5; i <= 5; i++) {
+                    const x = side * (streetWidth + 4);
+                    const z = i * 15;
+                    const h = 12 + Math.random() * 8;
+                    const color = w.colors[Math.abs(i) % w.colors.length];
+                    const b = createBuilding(10, h, 10, color);
+                    b.position.set(x, 0, z);
+                    b.rotation.y = side === 1 ? -Math.PI/2 : Math.PI/2;
+                    worldBuildings.add(b);
+                    if(i % 3 === 0) {
+                        b.userData.name = `${w.name} Residence ${i}`;
+                        landmarks.push(b);
+                    }
+                    if(i % 2 === 0) {
+                        const lamp = createStreetAssets();
+                        lamp.position.set(side * (streetWidth - 5), 0, z + 7);
+                        worldBuildings.add(lamp);
+                    }
+                }
+            }
+            for(let i=0; i<8; i++) {
+                const angle = (i/8) * Math.PI * 2;
+                const dist = 15;
+                const tx = Math.cos(angle) * dist;
+                const tz = Math.sin(angle) * dist;
+                const tree = new THREE.Group();
+                const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.4, 3), new THREE.MeshStandardMaterial({color: 0x3d1f00}));
+                trunk.position.y = 1.5;
+                const leaves = new THREE.Mesh(new THREE.SphereGeometry(2), new THREE.MeshStandardMaterial({color: 0x228b22}));
+                leaves.position.y = 4.5;
+                tree.add(trunk, leaves);
+                tree.position.set(tx, 0, tz);
+                worldBuildings.add(tree);
+            }
+        }
+
+        function setNewTarget() {
+            if (!landmarks.length || renderer.domElement.width === 0) return;
+            currentTarget = landmarks[Math.floor(Math.random() * landmarks.length)];
+            document.getElementById('mission-text').innerText = `Target: ${currentTarget.userData.name}`;
+            
+            const tempCam = new THREE.PerspectiveCamera(60, 1.6, 0.1, 100);
+            tempCam.position.copy(currentTarget.position).add(new THREE.Vector3(12, 8, 12));
+            tempCam.lookAt(currentTarget.position.x, 5, currentTarget.position.z);
+            renderer.render(scene, tempCam);
+            
+            const targetCanvas = document.getElementById('target-preview');
+            const ctx = targetCanvas.getContext('2d');
+            ctx.clearRect(0,0,160,100);
+            ctx.drawImage(renderer.domElement, 0, 0, renderer.domElement.width, renderer.domElement.height, 0, 0, 160, 100);
+        }
+
+        function takePhoto() {
+            if (isModalOpen || !isGameStarted) return;
+            const flash = document.getElementById('flash');
+            flash.classList.add('flash-active');
+            setTimeout(() => flash.classList.remove('flash-active'), 250);
+
+            const camDir = new THREE.Vector3();
+            camera.getWorldDirection(camDir);
+            const toTarget = new THREE.Vector3().subVectors(currentTarget.position, camera.position).normalize();
+            const dot = camDir.dot(toTarget);
+            const dist = camera.position.distanceTo(currentTarget.position);
+
+            let score = 0;
+            if (dot > 0.85) {
+                const orientationScore = (dot - 0.85) / 0.15 * 70;
+                const distanceScore = Math.max(0, 30 - Math.abs(dist - 15));
+                score = Math.floor(orientationScore + distanceScore);
+            }
+            score = Math.min(100, Math.max(0, score));
+
+            const thumb = document.createElement('canvas');
+            thumb.width = 80; thumb.height = 60;
+            thumb.className = "rounded border-2 border-white/20 shadow-lg mb-2";
+            renderer.render(scene, camera);
+            thumb.getContext('2d').drawImage(renderer.domElement, 0, 0, renderer.domElement.width, renderer.domElement.height, 0, 0, 80, 60);
+            document.getElementById('photo-album').appendChild(thumb);
+
+            setTimeout(() => showResult(score), 400);
+        }
+
+        function showResult(match) {
+            isModalOpen = true;
+            const modal = document.getElementById('result-modal');
+            const matchEl = document.getElementById('result-match');
+            const commentEl = document.getElementById('result-comment');
+            matchEl.innerText = `${match}%`;
+            if (match > 85) commentEl.innerText = "Exceptional composition!";
+            else if (match > 60) commentEl.innerText = "Good capture of the architecture.";
+            else commentEl.innerText = "Try a different angle or get closer.";
+            totalScore += match;
+            document.getElementById('score-display').innerText = `Total Score: ${totalScore}`;
+            modal.classList.remove('hidden');
+            setTimeout(() => {
+                modal.style.opacity = "1";
+                modal.children[0].style.transform = "scale(1)";
+            }, 50);
+        }
+
+        function checkNextLevel() {
+            isModalOpen = false;
+            const modal = document.getElementById('result-modal');
+            modal.style.opacity = "0";
+            modal.children[0].style.transform = "scale(0.9)";
+            setTimeout(() => modal.classList.add('hidden'), 500);
+            if (totalScore >= (currentWorldIndex + 1) * SCORE_PER_WORLD) {
+                transitionToNextWorld();
+            } else {
+                setNewTarget();
+            }
+        }
+
+        function transitionToNextWorld() {
+            const msg = document.getElementById('world-msg');
+            msg.style.opacity = "1";
+            setTimeout(() => {
+                setupWorld((currentWorldIndex + 1) % worlds.length);
+                camera.position.set(0, PLAYER_HEIGHT, 30);
+                setNewTarget();
+                msg.style.opacity = "0";
+            }, 1500);
+        }
+
+        function handleKey(code, pressed) {
+            if(isModalOpen || !isGameStarted) return;
+            switch(code) {
+                case 'KeyW': moveForward = pressed; break;
+                case 'KeyS': moveBackward = pressed; break;
+                case 'KeyA': moveLeft = pressed; break;
+                case 'KeyD': moveRight = pressed; break;
+                case 'Space': if(pressed) takePhoto(); break;
+            }
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (isGameStarted && !isModalOpen) {
+                const s = 0.18;
+                // 移動ベクトル計算。現在のyaw（左右向き）に基づいて動く
+                if (moveForward) { camera.position.x -= Math.sin(yaw) * s; camera.position.z -= Math.cos(yaw) * s; }
+                if (moveBackward) { camera.position.x += Math.sin(yaw) * s; camera.position.z += Math.cos(yaw) * s; }
+                if (moveLeft) { camera.position.x -= Math.sin(yaw + Math.PI/2) * s; camera.position.z -= Math.cos(yaw + Math.PI/2) * s; }
+                if (moveRight) { camera.position.x += Math.sin(yaw + Math.PI/2) * s; camera.position.z += Math.cos(yaw + Math.PI/2) * s; }
+                
+                // 地面に足を固定
+                camera.position.y = PLAYER_HEIGHT;
+                
+                // カメラ回転をセット (傾きが発生しないよう yaw と pitch のみを適用)
+                camera.rotation.set(pitch, yaw, 0); 
+                
+                camera.position.x = Math.max(-80, Math.min(80, camera.position.x));
+                camera.position.z = Math.max(-80, Math.min(80, camera.position.z));
+            } else if (!isGameStarted) {
+                yaw += 0.002;
+                camera.position.set(Math.sin(yaw*0.5)*50, 20, Math.cos(yaw*0.5)*50);
+                camera.lookAt(0, 5, 0);
+            }
+            renderer.render(scene, camera);
+        }
+        window.onload = init;
+    </script>
+</body>
+</html>
